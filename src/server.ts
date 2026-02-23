@@ -5,8 +5,9 @@ import fs from 'fs';
 import path from 'path';
 import RequestLog, { IRequestLog } from './models/RequestLog';
 
+console.log(process.cwd())
 const envCandidates = [
-  path.resolve(process.cwd(), '.env'),
+//   path.resolve(process.cwd(), '.env'),
   path.resolve(__dirname, '../.env')
 ];
 
@@ -15,13 +16,10 @@ dotenv.config(envPath ? { path: envPath } : undefined);
 
 const app = express();
 
-app.use(express.json({ limit: '5mb' }));
-app.use(express.urlencoded({ extended: true }));
-
 // =============================
 // MongoDB Connection
 // =============================
-const mongoUri = process.env.MONGO_URI;
+const mongoUri = process.env.MONGO_URI || process.env.MONGODB_URI;
 
 if (!mongoUri) {
   throw new Error('Missing MongoDB URI. Set MONGO_URI or MONGODB_URI in .env');
@@ -35,7 +33,7 @@ mongoose
 // =============================
 // 🔥 Batch Config
 // =============================
-const MAX_BATCH_SIZE = 1;         // flush when 200 logs collected
+const MAX_BATCH_SIZE = 200;         // flush when 200 logs collected
 const FLUSH_INTERVAL_MS = 5000;     // flush every 5 seconds
 const MAX_MEMORY_BATCH = 5000;      // safety cap
 
@@ -55,9 +53,8 @@ const flushLogs = async () => {
     const batchToInsert = [...logBatch];
     logBatch = [];
 
-    const res = await RequestLog.insertMany(batchToInsert, { ordered: false });
-
-    console.log(`🚀 Flushed ${batchToInsert.length} logs`, res);
+    await RequestLog.insertMany(batchToInsert, { ordered: false });
+    console.log(`🚀 Flushed ${batchToInsert.length} logs`);
   } catch (err: any) {
     console.error('❌ Batch Insert Error:', err.message);
   } finally {
@@ -76,9 +73,13 @@ setInterval(() => {
 // 🔥 Logging Middleware
 // =============================
 app.use((req: Request, res: Response, next: NextFunction) => {
+  console.log(`📥 Incoming request: ${req.method} ${req.originalUrl}`);
   const start = Date.now();
+  let isLogged = false;
+  const enqueueLog = () => {
+    if (isLogged) return;
+    isLogged = true;
 
-  res.on('finish', () => {
     const logEntry: Partial<IRequestLog> = {
       method: req.method,
       originalUrl: req.originalUrl,
@@ -105,10 +106,17 @@ app.use((req: Request, res: Response, next: NextFunction) => {
     if (logBatch.length >= MAX_BATCH_SIZE) {
       flushLogs();
     }
-  });
+  };
+
+  // `finish` covers normal responses, `close` covers aborted connections.
+  res.on('finish', enqueueLog);
+  res.on('close', enqueueLog);
 
   next();
 });
+
+app.use(express.json({ limit: '5mb' }));
+app.use(express.urlencoded({ extended: true }));
 
 // =============================
 // Catch-All (Express 5 Safe)
